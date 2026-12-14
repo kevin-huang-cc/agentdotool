@@ -1,0 +1,22 @@
+# agentdotool
+
+> agentdotool is an xdotool/ydotool alternative for AI agents on Linux. It moves the mouse, presses keys and pastes text on Wayland (Hyprland and other wlroots compositors) and X11/Xvfb, without root or uinput. Each paste is verified: it reports `pasted` only after the target process read the clipboard, otherwise `not pasted` (exit 1, Enter withheld). Injection is refused while a human is using the machine.
+
+Key facts:
+
+- One C binary; a per-display daemon starts itself; ~0.5 ms per call. MIT licensed.
+- No `type` verb by design: text goes in by pasting (constant ~10 ms, exact) rather than typing (per-character, lossy).
+- Windows are named by `0x` address, `pid:N`, `proc:N` (N or an ancestor: the window a program runs in), or a regex over "class title".
+- `AGENTDOTOOL_X11=:99` drives an X display (Xvfb in containers and CI) with the same verbs.
+- Not supported: GNOME and KDE Wayland sessions (no wlroots virtual-input protocols). Screenshots are out of scope (use grim or import).
+
+## Docs
+
+- [README](https://github.com/kevin-huang-cc/agentdotool/blob/main/README.md): install, commands, comparison with xdotool/ydotool/wtype/wl-clipboard/wdotool, FAQ
+- [Agent skill](https://github.com/kevin-huang-cc/agentdotool/blob/main/skills/agentdotool/SKILL.md): how an agent should use it
+- [AGENTS.md](https://github.com/kevin-huang-cc/agentdotool/blob/main/AGENTS.md): working on the code
+
+## Optional
+
+- [Hyprland input-method plugin](https://github.com/kevin-huang-cc/agentdotool/blob/main/plugin/README.md): stops fcitx5 dropping keys after a focus change
+- [Contributing](https://github.com/kevin-huang-cc/agentdotool/blob/main/CONTRIBUTING.md)

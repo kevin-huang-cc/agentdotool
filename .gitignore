@@ -1,0 +1,4 @@
+build/
+/agentdotool
+*.so
+__pycache__/

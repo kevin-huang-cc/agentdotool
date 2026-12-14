@@ -1,0 +1,31 @@
+name: Compositor report
+description: Tell us how agentdotool behaves on a compositor other than Hyprland
+labels: [compositor]
+body:
+  - type: input
+    id: session
+    attributes:
+      label: Compositor and version
+    validations:
+      required: true
+  - type: textarea
+    id: outputs
+    attributes:
+      label: Output of `agentdotool outputs` and `agentdotool idle`
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What worked
+      options:
+        - label: move / click
+        - label: key
+        - label: copy / get
+        - label: paste into the focused window (reported `pasted`)
+        - label: idle guard refused while I was typing
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything that failed, with the exact message

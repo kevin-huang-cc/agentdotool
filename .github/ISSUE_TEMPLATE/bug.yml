@@ -1,0 +1,36 @@
+name: Bug report
+description: Something agentdotool did, or reported, that it shouldn't have
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The exact command, what it printed, and what actually happened on screen.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: agentdotool --version
+    validations:
+      required: true
+  - type: input
+    id: session
+    attributes:
+      label: Compositor or X server, and version
+      placeholder: Hyprland 0.56.2 / Sway 1.11 / Xvfb
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: Target app
+      placeholder: foot, Firefox, a game under Proton…
+  - type: textarea
+    id: trace
+    attributes:
+      label: Trace (optional)
+      description: "`agentdotool stop`, then run the failing command with `AGENTDOTOOL_TRACE=/tmp/adt.log` set, and paste the log."
+      render: text

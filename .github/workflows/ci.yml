@@ -1,0 +1,29 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev \
+            libx11-dev libxtst-dev libxfixes-dev xvfb x11-utils clang shellcheck
+      - name: Build (warnings are errors)
+        run: make CC=${{ matrix.cc }} CFLAGS="-O2 -Werror"
+      - name: Version
+        run: ./agentdotool --version
+      - name: Test on Xvfb
+        run: make check
+      - name: Shellcheck
+        run: shellcheck -x -S warning test/*.sh plugin/plugin.sh

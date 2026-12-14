@@ -1,0 +1,36 @@
+# Maintainer: Kevin Huang <chengyuhuang2020 at outlook dot com>
+pkgname=agentdotool-git
+pkgver=0.1.0.r0
+pkgrel=1
+pkgdesc='Verified input and clipboard for AI agents on Wayland and X11 (xdotool/ydotool alternative)'
+arch=(x86_64 aarch64)
+url='https://github.com/kevin-huang-cc/agentdotool'
+license=(MIT)
+depends=(wayland libxkbcommon libx11 libxtst)
+makedepends=(git wayland-protocols)
+checkdepends=(xorg-server-xvfb xorg-xdpyinfo libxfixes)
+provides=(agentdotool)
+conflicts=(agentdotool)
+source=("git+$url.git")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd agentdotool
+  git describe --long --tags 2>/dev/null | sed 's/^v//;s/-\([0-9]*\)-g/.r\1.g/' \
+    || printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd agentdotool
+  make VERSION="$pkgver"
+}
+
+check() {
+  cd agentdotool
+  make check
+}
+
+package() {
+  cd agentdotool
+  make install DESTDIR="$pkgdir" PREFIX=/usr
+}
