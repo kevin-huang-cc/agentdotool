@@ -26,4 +26,4 @@ jobs:
       - name: Test on Xvfb
         run: make check
       - name: Shellcheck
-        run: shellcheck -x -S warning test/*.sh plugin/plugin.sh
+        run: shellcheck -x -S warning test/*.sh plugin/plugin.sh demo/*.sh

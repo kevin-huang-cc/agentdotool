@@ -1,0 +1,14 @@
+# live Hyprland session: Wayland protocols, no root, no uinput
+$ agentdotool win 'notes|shell'
+$ agentdotool paste --to pid:$NOTES - < plan.md
+# into a terminal: Ctrl+Shift+V is picked automatically
+$ agentdotool paste --to pid:$SHELLPID --enter 'echo hello from the agent'
+sleep 2.4
+# a person grabs the mouse...
+run [ -n "$DEMO_HUMAN" ] && eval "$DEMO_HUMAN"
+sleep 0.4
+$ agentdotool key ctrl+s
+# ...and lets go. Two quiet seconds later it carries on:
+sleep 2.4
+$ agentdotool paste --to pid:$SHELLPID --enter 'echo back to work'
+sleep 2

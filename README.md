@@ -54,6 +54,8 @@ anything happened. agentdotool answers three questions that other tools leave to
    injections don't count as human activity. Override with `--force` when nobody is
    at the seat.
 
+![On a live Hyprland session, agentdotool pastes into a GTK editor and into foot (Ctrl+Shift+V chosen automatically, the command runs), refuses to press a key while a person moves the mouse, and carries on two quiet seconds later](docs/demo-wayland.gif)
+
 ## Compared with other tools
 
 | | agentdotool | xdotool | ydotool | wtype | wl-clipboard | wdotool |

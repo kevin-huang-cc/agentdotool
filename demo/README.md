@@ -10,3 +10,13 @@ it for real and prints agentdotool's real reply. Needs: Xvfb, xdpyinfo, openbox,
 python-gobject (GTK 3), chromium, zenity, xdotool (for the race), ffmpeg.
 
 After recording, copy `out/*.gif` to `docs/demo-*.gif`.
+
+## Wayland
+
+`record-wayland.sh` makes `docs/demo-wayland.gif` on a **live** Hyprland session (there
+is no headless Hyprland), so run it only while you are away from the seat. It uses an
+empty workspace and a terminal with an empty environment, and captures with `grim`.
+
+In the published clip the "person grabbing the mouse" is simulated: a second virtual
+input device moved the pointer (`DEMO_HUMAN`). To agentdotool that is exactly what a
+real mouse is, input it did not cause, so the refusal on screen is the real code path.

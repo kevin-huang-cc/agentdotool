@@ -4,7 +4,7 @@
 //   button <n> <x> <y>    a button press, window-relative
 //   fetched <text>        a Ctrl+V that read the CLIPBOARD
 //   cached <text>         (-c only) a Ctrl+V answered from its own copy
-// With -c it caches the clipboard the way remote-desktop clients with delayed rendering
+// With -class NAME it uses that WM_CLASS (to test terminal detection). With -c it caches the clipboard the way remote-desktop clients with delayed rendering
 // do: it reads the owner's data only when told the clipboard changed (XFixes) since its
 // last read. test/x11-repaste.sh uses that to check agentdotool re-takes the clipboard.
 // SPDX-License-Identifier: MIT
@@ -20,10 +20,11 @@
 
 int main(int argc, char **argv) {
   int caching = argc > 1 && !strcmp(argv[1], "-c");
+  const char *cls = argc > 2 && !strcmp(argv[1], "-class") ? argv[2] : "Probe";   // -class NAME
   Display *d = XOpenDisplay(NULL); if (!d) { fprintf(stderr, "no display\n"); return 1; }
   setvbuf(stdout, NULL, _IOLBF, 0);
   Window w = XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0, 200, 100, 0, 0, 0);
-  XClassHint ch = { "probe", "Probe" }; XSetClassHint(d, w, &ch);
+  XClassHint ch = { "probe", (char *)cls }; XSetClassHint(d, w, &ch);
   XStoreName(d, w, "agentdotool probe");
   long pid = getpid();
   XChangeProperty(d, w, XInternAtom(d, "_NET_WM_PID", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&pid, 1);

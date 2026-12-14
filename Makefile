@@ -42,6 +42,7 @@ build/probe: test/probe.c | build
 check: agentdotool build/probe
 	test/x11.sh
 	test/x11-repaste.sh
+	test/x11-chord.sh
 
 install: agentdotool
 	install -Dm755 agentdotool $(DESTDIR)$(PREFIX)/bin/agentdotool

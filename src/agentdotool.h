@@ -13,7 +13,7 @@ uint32_t now_ms(void);
 void die(const char *fmt, ...);
 void trace(const char *fmt, ...);
 int ppid_of(int pid);
-bool is_terminal(const char *window_class);   // pastes with ctrl+shift+v
+bool is_terminal(const char *window_class, int pid);   // pastes with ctrl+shift+v
 
 // A click timed like a hand (measured on a mouse: a press is held ~60-150 ms).
 #define CLICK_SETTLE_MS 40

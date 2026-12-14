@@ -29,11 +29,18 @@ def put(text, *t):
 
 def run():
     time.sleep(1.2)
+    env = os.environ.get("DEMO_ENV")              # KEY=VALUE lines, e.g. pids of windows
+    if env:                                       # that start after this pane does
+        for _ in range(100):
+            if os.path.exists(env): break
+            time.sleep(0.1)
+        for kv in open(env).read().split():
+            k, _, v = kv.partition("="); os.environ[k] = v
     for raw in open(script):
         line = raw.rstrip("\n")
         if not line: continue
         if line.startswith("sleep "): time.sleep(float(line[6:])); continue
-        if line.startswith("run "): subprocess.Popen(["bash", "-c", line[4:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); continue
+        if line.startswith("run "): subprocess.run(["bash", "-c", line[4:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); continue
         if line.startswith("# "): put(line + "\n", "dim"); time.sleep(0.9); continue
         if line.startswith("$ "):
             cmd = line[2:]

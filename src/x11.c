@@ -584,7 +584,7 @@ static const char *handle_x(int argc, char **argv, size_t *lens, char **extra, s
     // Measured against such a client: 0 ms 16/20, 100 ms 37/40, 200 ms 39/40, 300 ms 40/40.
     // Default 0: an ordinary X client reads the selection when it sees the chord. The read
     // is still checked either way: one that never comes is `not pasted`, not success.
-    if (!strcmp(ch, "auto")) ch = aimed && is_terminal(aimed->cls) ? "ctrl+shift+v" : "ctrl+v";
+    if (!strcmp(ch, "auto")) ch = aimed && is_terminal(aimed->cls, aimed->pid) ? "ctrl+shift+v" : "ctrl+v";
     int settle = getenv("AGENTDOTOOL_X11_SETTLE_MS") ? atoi(getenv("AGENTDOTOOL_X11_SETTLE_MS")) : 0;
     int waited = (int)(now_ms() - clip_set_at);
     if (settle > waited) pump(settle - waited, NULL);

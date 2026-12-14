@@ -730,13 +730,29 @@ static bool win_focus(const struct win *w) {
   }
   return false;
 }
-bool is_terminal(const char *cls) {
-  static const char *terms[] = {"foot", "alacritty", "kitty", "ghostty", "wezterm", "xterm",
-                                "konsole", "st", "urxvt", "org.wezfurlong.wezterm",
-                                "com.mitchellh.ghostty"};
+static bool terminal_name(const char *name) {
+  // Exact names only: a substring match made "steam" and "systemd" terminals (via "st").
+  static const char *terms[] = {"foot", "footclient", "alacritty", "kitty", "ghostty", "wezterm",
+                                "wezterm-gui", "xterm", "uxterm", "konsole", "st", "st-256color",
+                                "urxvt", "rxvt", "gnome-terminal", "gnome-terminal-server",
+                                "xfce4-terminal", "tilix", "terminator", "kgx", "ptyxis", "rio",
+                                "org.wezfurlong.wezterm", "com.mitchellh.ghostty", "org.gnome.Console",
+                                "org.gnome.Ptyxis"};
   for (size_t i = 0; i < sizeof terms / sizeof *terms; i++)
-    if (strcasestr(cls, terms[i])) return true;
+    if (!strcasecmp(name, terms[i])) return true;
   return false;
+}
+// A terminal pastes with Ctrl+Shift+V. Its window class is set by whoever launched it
+// (`foot --app-id demo-shell` is still foot), so the owning process's name decides too.
+bool is_terminal(const char *cls, int pid) {
+  if (terminal_name(cls)) return true;
+  char path[64], comm[32] = "";
+  snprintf(path, sizeof path, "/proc/%d/comm", pid);
+  FILE *f = pid > 0 ? fopen(path, "r") : NULL;
+  if (!f) return false;
+  if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0;
+  fclose(f);
+  return comm[0] && terminal_name(comm);
 }
 
 // ---------- wire protocol: u32 length, then NUL-separated argv ----------
@@ -1021,7 +1037,7 @@ static const char *handle(int argc, char **argv, size_t *lens, char **extra, siz
     }
     trace("aimed     serves=%d at %s '%s'", serves_before, aimed->addr, aimed->title);
     // Terminals paste with Ctrl+Shift+V, everything else with Ctrl+V.
-    if (!strcmp(chord, "auto")) chord = (have_focus && is_terminal(cls)) ? "ctrl+shift+v" : "ctrl+v";
+    if (!strcmp(chord, "auto")) chord = (have_focus && is_terminal(cls, aimed->pid)) ? "ctrl+shift+v" : "ctrl+v";
     // From here the paste is aimed at one process, and it is finished when THAT process
     // has read the data — not when anyone has. The chord goes out, and we then serve the
     // selection until the pipe whose reader is the target has been filled. Only after that
