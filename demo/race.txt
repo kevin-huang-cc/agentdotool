@@ -1,0 +1,4 @@
+# the same 629 characters, typed vs pasted
+$ agentdotool focus pid:$LEFT >/dev/null; time xdotool type --file race.txt.payload
+$ time agentdotool paste --to pid:$RIGHT - < race.txt.payload
+sleep 2

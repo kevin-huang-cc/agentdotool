@@ -2,3 +2,4 @@ build/
 /agentdotool
 *.so
 __pycache__/
+demo/out/

@@ -16,6 +16,8 @@ pasted 10 bytes into foot (ctrl+shift+v)
 
 It is one small C binary plus a daemon that starts itself on first use. A call takes about 0.5 ms.
 
+![An agent pane runs agentdotool: it pastes a note into a GTK editor and a message into a Chromium chat (both verified), a paste guarded by --expect is refused because the wrong window has focus, and a paste into a dialog with no text field reports "not pasted" without pressing Enter](docs/demo-tour.gif)
+
 ## Why another input tool?
 
 Agents driving a Linux desktop have been stitching together `ydotool` (a uinput daemon that
@@ -29,6 +31,8 @@ when the text arrives:
 | `xdotool type`, every delay zeroed | 4 ms | 69 ms | 518 ms | 6 169 ms |
 | `ydotool type` (defaults `-d 20 -H 20`, computed) | ~800 ms | ~20 s | ~80 s | — |
 | **`agentdotool paste`** | **11 ms** | **10 ms** | **10 ms** | **10 ms** |
+
+![The same 629 characters: xdotool type takes 7.8 s, agentdotool paste takes 0.010 s and confirms the editor read it](docs/demo-race.gif)
 
 Typing costs time for every character and can drop keys. A paste takes the same time at
 any length and is exact. **That's why agentdotool deliberately has no `type` verb.**

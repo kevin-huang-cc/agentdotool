@@ -1,0 +1,12 @@
+# an agent drives real apps through agentdotool
+$ agentdotool win 'Notes|chat'
+# multi-line, unicode, any length: one paste, verified
+$ agentdotool paste --to pid:$NOTES - < plan.md
+$ agentdotool paste --to 'Team chat' --enter 'Build is green, shipping v0.1 🚀'
+# only paste if the notes window has focus. It doesn't, so nothing is touched:
+$ agentdotool paste --expect pid:$NOTES '- [x] record the demo'
+run zenity --question --title=Deploy --text="Deploy v0.1 to production?" --width=300 & sleep 1.2; xdotool search --sync --name '^Deploy$' windowmove %@ 800 470
+sleep 1.6
+# a dialog with no text field never reads it: "not pasted", Enter withheld
+$ agentdotool paste --to Deploy --enter yes
+sleep 2
