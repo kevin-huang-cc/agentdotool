@@ -16,6 +16,16 @@ pasted 10 bytes into foot (ctrl+shift+v)
 
 It is one small C binary plus a daemon that starts itself on first use. A call takes about 0.5 ms.
 
+It fixes the problems people hit most with ydotool, wtype and friends:
+
+- **Mouse coordinates are exact.** `move X Y` takes the compositor's logical
+  coordinates across all monitors, with scaling handled. No jumping to the top edge,
+  no half-resolution moves.
+- **Any language, accents, CJK and emoji.** Text goes in as one paste, so the keyboard
+  layout doesn't matter and nothing gets typed wrong or dropped (Chromium included).
+- **No root, no uinput, no udev rules.** It speaks the Wayland protocols directly.
+- **It tells you whether it worked.** `pasted` or `not pasted`, never a silent no-op.
+
 ![An agent pane runs agentdotool: it pastes a note into a GTK editor and a message into a Chromium chat (both verified), a paste guarded by --expect is refused because the wrong window has focus, and a paste into a dialog with no text field reports "not pasted" without pressing Enter](docs/demo-tour.gif)
 
 ## Why another input tool?
@@ -73,6 +83,23 @@ anything happened. agentdotool answers three questions that other tools leave to
 ¹ wdotool also has an optional uinput backend. Use xdotool or wdotool if you need
 xdotool-compatible arguments or GNOME/KDE support today. Use agentdotool if the thing
 driving the desktop is an agent that needs to know its actions worked.
+
+## Related projects
+
+agentdotool is the input-and-clipboard layer: a CLI that any script or agent can call.
+If you want a complete computer-use server for an AI model, look at these too:
+
+- [computer-use-linux](https://github.com/agent-sh/computer-use-linux): Rust MCP server
+  and CLI with screenshots and accessibility trees, for GNOME, KDE and wlroots desktops.
+  It verifies some actions by reading values back through accessibility.
+- [hypruse](https://github.com/IlyasKhallouki/hypruse): MCP server for Hyprland that
+  runs the agent on its own workspace and checks its clicks through accessibility.
+
+They verify through the accessibility tree, which works where an app exposes it.
+agentdotool verifies a paste by watching which process reads the clipboard, which works
+in any Wayland app, including terminals and web pages that expose little to
+accessibility. The approaches combine: such a server could call agentdotool for its
+pastes.
 
 ## Install
 
@@ -218,7 +245,17 @@ it needs no root, it verifies pastes, and it uses the same commands on Wayland a
 
 **Why not ydotool?**
 ydotool writes to `/dev/uinput`, so it needs root or udev rules, and it knows nothing
-about windows or the clipboard. Its default typing speed is 40 ms per character.
+about windows or the clipboard. Its absolute mouse moves go through a virtual device
+with no screen geometry, and its `type` sends keycodes, so non-US layouts, accents and
+emoji come out wrong. Its default typing speed is 40 ms per character.
+
+**How do I type emoji, Chinese or accented text on Wayland?**
+`agentdotool paste "Grüße 你好 🚀"`. A paste doesn't depend on the keyboard layout.
+
+**How is it different from hypruse or computer-use-linux?**
+Those are full computer-use MCP servers. agentdotool is a small CLI for input and the
+clipboard, with paste verification that works in any Wayland app. See
+[Related projects](#related-projects).
 
 **Does it work on GNOME or KDE?**
 Not yet. They don't implement the wlroots virtual-input protocols. On those desktops,

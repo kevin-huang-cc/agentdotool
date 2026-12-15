@@ -34,6 +34,8 @@ $ADT move 5 -10 --rel >/dev/null; [[ $($ADT pos) == "125 50" ]] && ok "move --re
 
 r=$($ADT paste --to "pid:$PROBE_PID" "pasted text" 2>&1)
 [[ $r == pasted* && $(last) == "fetched pasted text" ]] && ok "paste --to (verified)" || bad "paste --to: $r | $(tail -1 "$OUT")"
+r=$($ADT paste --to "pid:$PROBE_PID" "Grüße 你好 🚀" 2>&1)
+[[ $r == pasted* && $(last) == "fetched Grüße 你好 🚀" ]] && ok "paste Unicode (accents, CJK, emoji)" || bad "paste Unicode: $r | $(tail -1 "$OUT")"
 n=$(wc -l <"$OUT")
 r=$($ADT paste --expect 'no-such-window' "must not land" 2>&1); rc=$?
 sleep 0.2
