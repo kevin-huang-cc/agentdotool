@@ -14,7 +14,9 @@ STORE=${XDG_DATA_HOME:-$HOME/.local/share}/$NAME
 UNIT=$NAME.service
 UNIT_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT
 DISABLED=$STORE/autoload-disabled        # written by the crash guard, or by disable-autoload
-HEADERS=$(pkg-config --variable=includedir hyprland 2>/dev/null || echo /usr/include)/hyprland
+# hyprland.pc has no includedir variable: take the header directory from its -I flags.
+HEADERS=$(pkg-config --cflags-only-I hyprland 2>/dev/null | tr ' ' '\n' | sed -n 's|^-I\(.*/hyprland\)/*$|\1|p' | head -1)
+HEADERS=${HEADERS:-/usr/include/hyprland}
 
 running_commit() { hyprctl version -j | sed -n 's/.*"commit": *"\([0-9a-f]*\)".*/\1/p' | head -1; }
 header_commit()  { sed -n 's/^#define GIT_COMMIT_HASH *"\(.*\)"/\1/p' "$HEADERS/src/version.h"; }

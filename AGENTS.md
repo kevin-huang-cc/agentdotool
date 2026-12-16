@@ -11,7 +11,8 @@ Instructions for AI coding agents (and humans) changing this repository. Read
 - `protocol/`: vendored Wayland protocol XMLs. Don't add build-time downloads.
 - `plugin/`: optional Hyprland plugin (input-method bypass). Never a dependency.
 - `test/`: `probe.c` is a target window that prints what it receives; `x11.sh` and
-  `x11-repaste.sh` drive it on a private Xvfb.
+  `x11-repaste.sh` drive it on a private Xvfb (`x11-keep.sh` also uses `test/owner.c`,
+  a stand-in app that owns the clipboard).
 - `skills/agentdotool/SKILL.md`: how agents should *use* the tool. Keep it in step
   with the CLI.
 

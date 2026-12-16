@@ -146,7 +146,8 @@ agentdotool key [--gap MS] CHORD...          ctrl+v, enter, alt+f4, down*5
 agentdotool copy [--type MIME] TEXT|-        clipboard: text, images, any bytes
 agentdotool get [--type MIME]                print the clipboard
 agentdotool types                            MIME types on the clipboard
-agentdotool paste [--to WIN] [--expect WIN] [--restore] [--enter] [--chord C] TEXT|-
+agentdotool paste [--to WIN] [--expect WIN] [--restore] [--enter] [--chord C]
+                  [--keep-clipboard] TEXT|-
 agentdotool focus [WIN]                      show the focused window, or raise one
 agentdotool win [WIN]                        list windows
 agentdotool outputs | pos | idle | ping | stop | --version | --help
@@ -263,6 +264,12 @@ Not yet. They don't implement the wlroots virtual-input protocols. On those desk
 
 **Can an agent use it in a headless container?**
 Yes. Run Xvfb and set `AGENTDOTOOL_X11=:99`. The CI tests run exactly that way.
+
+**Does pasting overwrite my clipboard?**
+By default the pasted text stays on the clipboard. With `--keep-clipboard` agentdotool
+saves what was there (every type: text, HTML, images) and puts it back as soon as the
+target has read the text, or right away if the paste failed. Use it for dictation or any
+tool that pastes on your behalf.
 
 **Why is there no `type` command?**
 Typing scales with length and can drop characters. A paste can't. If you find a field

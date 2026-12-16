@@ -40,6 +40,8 @@ agentdotool focus                   # what has focus now
 - `--expect WIN` makes a paste refuse, with no side effects, unless it is aimed at WIN.
   Use it when pasting into whatever has focus.
 - `--restore` hands focus back after `--to`.
+- `--keep-clipboard` puts back whatever the user had on the clipboard once the target has
+  read the text. Use it whenever a human shares the machine.
 
 ## Keys and mouse
 

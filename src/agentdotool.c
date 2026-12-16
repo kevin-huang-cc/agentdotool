@@ -101,11 +101,9 @@ static struct {
   struct zwlr_data_control_source_v1 *dc_src;
   struct zwlr_data_control_offer_v1 *offer;          // most recent selection from others
   struct output outs[MAX_OUTPUTS]; int n_outs;
-  char *clip; size_t clip_len;                        // what we currently offer
+  struct clipset clip;                                // what we currently offer
   struct ext_idle_notifier_v1 *idle_mgr; struct ext_idle_notification_v1 *idle_note;
   bool human_idle; uint32_t last_resume, last_inject;   // last_inject: activity we caused
-  char *clip_mimes[8]; int n_clip_mimes;
-  char *offer_mimes[16]; int n_offer_mimes;           // what somebody else is offering
   bool running;
 } S;
 
@@ -268,96 +266,201 @@ static void pipe_reader_name(int fd, char *out, size_t n) {
   closedir(dp);
   if (!out[0]) snprintf(out, n, "none-found");
 }
+// ---------- clipboard contents, shared with x11.c ----------
+void clipset_free(struct clipset *c) {
+  for (int i = 0; i < c->n; i++) { free(c->mime[i]); free(c->data[i]); }
+  c->n = 0;
+}
+bool clipset_add(struct clipset *c, const char *mime, const char *data, size_t len) {
+  if (c->n >= CLIP_MAX) return false;
+  char *copy = malloc(len + 1);
+  if (len) memcpy(copy, data, len);
+  copy[len] = 0;                                       // so text can be printed as is
+  c->mime[c->n] = strdup(mime); c->data[c->n] = copy; c->len[c->n] = len; c->n++;
+  return true;
+}
+void clipset_text(struct clipset *c, const char *data, size_t len, const char *mime) {
+  static const char *text[] = {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"};
+  if (mime) { clipset_add(c, mime, data, len); return; }   // an image, a uri-list, anything
+  for (size_t i = 0; i < sizeof text / sizeof *text; i++) clipset_add(c, text[i], data, len);
+}
+int clipset_find(const struct clipset *c, const char *mime) {
+  for (int i = 0; i < c->n; i++) if (!strcmp(c->mime[i], mime)) return i;
+  return -1;
+}
+int clipset_pick(const struct clipset *c, const char *want) {
+  if (want) return clipset_find(c, want);
+  int i = clipset_find(c, "text/plain;charset=utf-8");
+  if (i < 0) i = clipset_find(c, "UTF8_STRING");
+  return i >= 0 ? i : c->n ? 0 : -1;
+}
+bool clip_meta_target(const char *name) {
+  static const char *meta[] = {"TARGETS", "MULTIPLE", "TIMESTAMP", "SAVE_TARGETS", "DELETE",
+                               "INSERT_SELECTION", "INSERT_PROPERTY", "INCR"};
+  for (size_t i = 0; i < sizeof meta / sizeof *meta; i++) if (!strcmp(name, meta[i])) return true;
+  return false;
+}
+
 static void src_send(void *d, struct zwlr_data_control_source_v1 *src, const char *mime, int32_t fd) {
   clip_serves++;
   bool by_target = paste_target_pid && !paste_target_xwl && pipe_read_by(fd, paste_target_pid);
   if (by_target) target_served = true;
+  int k = mime ? clipset_find(&S.clip, mime) : -1;
+  if (k < 0) k = 0;                                    // asked for a type we never offered
+  size_t len = S.clip.n ? S.clip.len[k] : 0;
   char who[64] = "?";
   if (getenv("AGENTDOTOOL_TRACE")) pipe_reader_name(fd, who, sizeof who);   // debug only: a full /proc scan
-  trace("send      mime=%s serve#%d len=%zu %s reader=%s", mime ? mime : "?", clip_serves, S.clip_len,
+  trace("send      mime=%s serve#%d len=%zu %s reader=%s", mime ? mime : "?", clip_serves, len,
         by_target ? "<- THE TARGET" : "(someone else)", who);
   // The receiver may read slowly or vanish: never block the daemon on it.
   size_t off = 0;
-  while (off < S.clip_len) {
-    ssize_t n = write(fd, S.clip + off, S.clip_len - off);
+  while (off < len) {
+    ssize_t n = write(fd, S.clip.data[k] + off, len - off);
     if (n <= 0) { if (errno == EINTR) continue; break; }
     off += (size_t)n;
   }
   close(fd);
 }
+// The offer the compositor sent back for OUR selection. When our source is cancelled and
+// no newer selection has arrived, that offer is stale: Hyprland cancels the source when
+// another client CLEARS the clipboard but sends no empty selection event, so the stale
+// offer would otherwise keep describing (and "serving", 0 bytes) contents nobody has.
+static struct zwlr_data_control_offer_v1 *own_offer;
+static bool expect_own_offer;                      // set_selection sent, its offer not yet seen
+static void offer_destroy(struct zwlr_data_control_offer_v1 *o);
 static void src_cancelled(void *d, struct zwlr_data_control_source_v1 *src) {
   zwlr_data_control_source_v1_destroy(src);
-  if (S.dc_src == src) S.dc_src = NULL;              // someone else owns the clipboard now
+  if (S.dc_src != src) return;
+  S.dc_src = NULL;                                   // someone else owns the clipboard now, or nobody
+  expect_own_offer = false;
+  if (S.offer && S.offer == own_offer) { offer_destroy(S.offer); S.offer = NULL; }
+  own_offer = NULL;
 }
 static const struct zwlr_data_control_source_v1_listener src_listener = { src_send, src_cancelled };
 
+// Every offer carries its own list of types. One shared list would be wrong: the primary
+// selection's offers arrive through the same event and would overwrite the clipboard's.
+struct offer_info { char *mime[CLIP_MAX]; int n; };
 static void offer_mime(void *d, struct zwlr_data_control_offer_v1 *o, const char *mime) {
-  if (S.n_offer_mimes < 16) S.offer_mimes[S.n_offer_mimes++] = strdup(mime);
+  struct offer_info *oi = d;
+  if (oi->n < CLIP_MAX) oi->mime[oi->n++] = strdup(mime);
 }
 static const struct zwlr_data_control_offer_v1_listener offer_listener = { offer_mime };
+static void offer_destroy(struct zwlr_data_control_offer_v1 *o) {
+  struct offer_info *oi = zwlr_data_control_offer_v1_get_user_data(o);
+  if (oi) { for (int i = 0; i < oi->n; i++) free(oi->mime[i]); free(oi); }
+  zwlr_data_control_offer_v1_destroy(o);
+}
+static struct offer_info *offer_types(void) {
+  return S.offer ? zwlr_data_control_offer_v1_get_user_data(S.offer) : NULL;
+}
 static void dev_data_offer(void *d, struct zwlr_data_control_device_v1 *dev, struct zwlr_data_control_offer_v1 *o) {
-  for (int i = 0; i < S.n_offer_mimes; i++) free(S.offer_mimes[i]);
-  S.n_offer_mimes = 0;                                   // a new offer replaces the old list
-  zwlr_data_control_offer_v1_add_listener(o, &offer_listener, NULL);
+  zwlr_data_control_offer_v1_add_listener(o, &offer_listener, calloc(1, sizeof(struct offer_info)));
 }
 static void dev_selection(void *d, struct zwlr_data_control_device_v1 *dev, struct zwlr_data_control_offer_v1 *o) {
-  if (S.offer) zwlr_data_control_offer_v1_destroy(S.offer);
+  if (S.offer) offer_destroy(S.offer);
+  if (S.offer == own_offer) own_offer = NULL;
   S.offer = o;
+  if (o && expect_own_offer) { own_offer = o; expect_own_offer = false; }
+  if (!o && !expect_own_offer && S.dc_src) {         // cleared by someone else: ours is gone too
+    zwlr_data_control_source_v1_destroy(S.dc_src); S.dc_src = NULL;
+  }
 }
 static void dev_finished(void *d, struct zwlr_data_control_device_v1 *dev) {}
 static void dev_primary(void *d, struct zwlr_data_control_device_v1 *dev, struct zwlr_data_control_offer_v1 *o) {
-  if (o) zwlr_data_control_offer_v1_destroy(o);
+  if (o) offer_destroy(o);
 }
 static const struct zwlr_data_control_device_v1_listener dev_listener = {
   dev_data_offer, dev_selection, dev_finished, dev_primary };
 
-static void clipboard_set(const char *text, size_t len, const char *mime) {
-  trace("set       len=%zu", len);
-  free(S.clip); S.clip = malloc(len ? len : 1); memcpy(S.clip, text, len); S.clip_len = len;
+// Take the clipboard with these contents. The set is moved in: *c is left empty.
+static void clipboard_own(struct clipset *c) {
+  clipset_free(&S.clip); S.clip = *c; c->n = 0;
   if (S.dc_src) zwlr_data_control_source_v1_destroy(S.dc_src);
   S.dc_src = zwlr_data_control_manager_v1_create_data_source(S.dc_mgr);
   zwlr_data_control_source_v1_add_listener(S.dc_src, &src_listener, NULL);
-  for (int i = 0; i < S.n_clip_mimes; i++) free(S.clip_mimes[i]);
-  S.n_clip_mimes = 0;
-  const char *text_mimes[] = {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"};
-  const char *mimes[8]; size_t nm = 0;
-  if (mime) mimes[nm++] = mime;                     // an image, a uri-list, anything
-  else for (size_t i = 0; i < sizeof text_mimes / sizeof *text_mimes; i++) mimes[nm++] = text_mimes[i];
-  for (size_t i = 0; i < nm; i++) {
-    zwlr_data_control_source_v1_offer(S.dc_src, mimes[i]);
-    S.clip_mimes[S.n_clip_mimes++] = strdup(mimes[i]);
-  }
+  for (int i = 0; i < S.clip.n; i++) zwlr_data_control_source_v1_offer(S.dc_src, S.clip.mime[i]);
   zwlr_data_control_device_v1_set_selection(S.dc_dev, S.dc_src);
+  expect_own_offer = true;
   wl_display_flush(S.dpy);
+}
+static void clipboard_set(const char *text, size_t len, const char *mime) {
+  trace("set       len=%zu", len);
+  struct clipset c = {0};
+  clipset_text(&c, text, len, mime);
+  clipboard_own(&c);
+}
+static void clipboard_clear(void) {
+  if (S.dc_src) zwlr_data_control_source_v1_destroy(S.dc_src);
+  S.dc_src = NULL; clipset_free(&S.clip); expect_own_offer = false;
+  zwlr_data_control_device_v1_set_selection(S.dc_dev, NULL);
+  wl_display_flush(S.dpy);
+}
+// Read one type of somebody else's selection. An owner that never writes must not hang us.
+static char *offer_read(const char *mime, size_t *out_len, int timeout_ms) {   // caller frees
+  int fds[2]; if (pipe2(fds, 0) < 0) return NULL;
+  zwlr_data_control_offer_v1_receive(S.offer, mime, fds[1]);
+  wl_display_flush(S.dpy); close(fds[1]);
+  size_t cap = 4096, len = 0; char *buf = malloc(cap);
+  for (;;) {
+    if (len + 1 >= cap) { cap *= 2; buf = realloc(buf, cap); }
+    struct pollfd pf = { fds[0], POLLIN, 0 };
+    if (poll(&pf, 1, timeout_ms) <= 0) break;
+    ssize_t n = read(fds[0], buf + len, cap - len - 1);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    len += (size_t)n;
+  }
+  close(fds[0]); buf[len] = 0; *out_len = len; return buf;
 }
 static char *clipboard_get(size_t *out_len, const char *want) {   // caller frees
   // If we are the owner, answer from memory. Going through the protocol would deadlock:
   // the compositor would ask US to write the data, and that send event cannot be
   // dispatched while this function blocks reading the pipe.
-  if (S.dc_src && S.clip) {
-    char *copy = malloc(S.clip_len + 1);
-    memcpy(copy, S.clip, S.clip_len); copy[S.clip_len] = 0;
-    *out_len = S.clip_len; return copy;
+  if (S.dc_src) {
+    int k = clipset_pick(&S.clip, want);
+    if (k < 0) return NULL;
+    char *copy = malloc(S.clip.len[k] + 1);
+    memcpy(copy, S.clip.data[k], S.clip.len[k] + 1);
+    *out_len = S.clip.len[k]; return copy;
   }
-  if (!S.offer) return NULL;
-  int fds[2]; if (pipe2(fds, 0) < 0) return NULL;
-  const char *mime = want ? want : (S.n_offer_mimes ? S.offer_mimes[0] : "text/plain;charset=utf-8");
-  if (!want) for (int i = 0; i < S.n_offer_mimes; i++)      // prefer utf-8 text when nothing is asked for
-    if (!strcmp(S.offer_mimes[i], "text/plain;charset=utf-8")) { mime = S.offer_mimes[i]; break; }
-  zwlr_data_control_offer_v1_receive(S.offer, mime, fds[1]);
-  wl_display_flush(S.dpy); close(fds[1]);
-  size_t cap = 4096, len = 0; char *buf = malloc(cap);
-  for (;;) {
-    if (len == cap) { cap *= 2; buf = realloc(buf, cap); }
-    struct pollfd pf = { fds[0], POLLIN, 0 };
-    int pr = poll(&pf, 1, 2000);                    // an owner that never writes must not hang us
-    if (pr <= 0) break;
-    ssize_t n = read(fds[0], buf + len, cap - len);
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) break;
-    len += (size_t)n;
+  struct offer_info *oi = offer_types();
+  if (!oi) return NULL;
+  const char *mime = want ? want : oi->n ? oi->mime[0] : "text/plain;charset=utf-8";
+  if (!want) for (int i = 0; i < oi->n; i++)      // prefer utf-8 text when nothing is asked for
+    if (!strcmp(oi->mime[i], "text/plain;charset=utf-8")) { mime = oi->mime[i]; break; }
+  return offer_read(mime, out_len, 2000);
+}
+// --keep-clipboard: everything on the clipboard now, every type, so a paste can put it back.
+static void clipboard_save(struct clipset *out) {
+  out->n = 0;
+  wl_display_roundtrip(S.dpy);                       // the selection as it is now, not as last seen
+  if (S.dc_src) {
+    for (int i = 0; i < S.clip.n; i++) clipset_add(out, S.clip.mime[i], S.clip.data[i], S.clip.len[i]);
+    return;
   }
-  close(fds[0]); *out_len = len; return buf;
+  struct offer_info *oi = offer_types();
+  uint32_t deadline = now_ms() + 2000;               // one budget for all types, not 2 s each
+  for (int i = 0; oi && i < oi->n; i++) {
+    int left = (int)(deadline - now_ms());
+    if (left <= 0) break;
+    if (clip_meta_target(oi->mime[i])) continue;
+    size_t len = 0; char *d = offer_read(oi->mime[i], &len, left);
+    if (d) { clipset_add(out, oi->mime[i], d, len); free(d); }
+  }
+  trace("saved     %d types", out->n);
+}
+static void clipboard_put_back(struct clipset *saved) {
+  if (saved->n) clipboard_own(saved); else clipboard_clear();
+  trace("restored  %s", S.clip.n ? "contents" : "an empty clipboard");
+}
+// Keep answering the compositor (and so serving the clipboard) for a while.
+static void serve_events_ms(int ms) {
+  for (uint32_t end = now_ms() + (uint32_t)ms; (int)(end - now_ms()) > 0; ) {
+    wl_display_flush(S.dpy);
+    struct pollfd pf = { wl_display_get_fd(S.dpy), POLLIN, 0 };
+    if (poll(&pf, 1, (int)(end - now_ms())) > 0) wl_display_dispatch(S.dpy); else wl_display_dispatch_pending(S.dpy);
+  }
 }
 
 // ---------- pointer ----------
@@ -929,10 +1032,10 @@ static const char *handle(int argc, char **argv, size_t *lens, char **extra, siz
   }
   if (!strcmp(v, "types")) {
     static char buf[1024]; size_t off = 1; buf[0] = '+';
-    if (S.dc_src) for (int i = 0; i < S.n_clip_mimes; i++)
-      off += (size_t)snprintf(buf + off, sizeof buf - off, "%s%s", i ? "\n" : "", S.clip_mimes[i]);
-    else for (int i = 0; i < S.n_offer_mimes; i++)
-      off += (size_t)snprintf(buf + off, sizeof buf - off, "%s%s", i ? "\n" : "", S.offer_mimes[i]);
+    struct offer_info *oi = S.dc_src ? NULL : offer_types();
+    int n = S.dc_src ? S.clip.n : oi ? oi->n : 0;
+    for (int i = 0; i < n; i++)
+      off += (size_t)snprintf(buf + off, sizeof buf - off, "%s%s", i ? "\n" : "", S.dc_src ? S.clip.mime[i] : oi->mime[i]);
     if (off == 1) return "-nothing on the clipboard";
     buf[off] = 0; return buf;
   }
@@ -967,12 +1070,13 @@ static const char *handle(int argc, char **argv, size_t *lens, char **extra, siz
   // paste TEXT CHORD ENTER EXPECT — the hot path: the guard, the clipboard write and the
   // chord in ONE round trip, so nothing can change between checking and pasting.
   if (!strcmp(v, "paste")) {
-    if (argc < 2) return "-usage: paste TEXT [CHORD] [enter|no] [EXPECT] [TO] [restore|no]";
+    if (argc < 2) return "-usage: paste TEXT [CHORD] [enter|no] [EXPECT] [TO] [restore|no] [keep|no]";
     const char *chord = argc > 2 && *argv[2] ? argv[2] : "auto";
     bool press_enter = argc > 3 && !strcmp(argv[3], "enter");
     const char *expect = argc > 4 && *argv[4] ? argv[4] : NULL;
     const char *to = argc > 5 && *argv[5] ? argv[5] : NULL;
     bool restore = argc > 6 && !strcmp(argv[6], "restore");
+    bool keep = argc > 7 && !strcmp(argv[7], "keep");
     // Order matters more than anything else in this verb, and it is: resolve the target,
     // run the guard, put the data on the clipboard, raise the window, press the keys.
     //
@@ -1017,13 +1121,18 @@ static const char *handle(int argc, char **argv, size_t *lens, char **extra, siz
       }
       if (!have_target && !have_focus) return "-refusing: nothing has focus";
     }
+    // --keep-clipboard: save what is there now, and put it back once the target has read
+    // the text (or the paste failed). Every path from here on ends at `out`.
+    struct clipset saved = {0};
+    if (keep) clipboard_save(&saved);
     mark_inject();
     clipboard_set(argv[1], lens[1], NULL);
     wl_display_roundtrip(S.dpy);
     int serves_before = clip_serves;
+    bool known = false, delivered = false;
     if (have_target) {
       if (have_focus) prev = focused;              // by address: two windows can share a title
-      if (!win_focus(&target)) { snprintf(reply, sizeof reply, "-could not focus %s", target.cls); return reply; }
+      if (!win_focus(&target)) { snprintf(reply, sizeof reply, "-could not focus %s", target.cls); goto out; }
       // Let focus land before the keys: a chord sent mid-switch can reach the window
       // that is losing focus. This waits on the compositor's own answer, not on a clock.
       for (int i = 0; i < 40; i++) {
@@ -1047,14 +1156,14 @@ static const char *handle(int argc, char **argv, size_t *lens, char **extra, siz
     // before saying, truthfully, that it did not happen.
     paste_target_pid = aimed->pid; paste_target_xwl = aimed->xwl; target_served = false;
     trace("chord     %s -> pid %d '%s'", chord, aimed->pid, aimed->title);
-    if ((err = key_chord(chord))) { paste_target_pid = 0; snprintf(reply, sizeof reply, "-%s: %s", err, chord); return reply; }
-    bool known = aimed->pid > 0 && !aimed->xwl;    // a reader we can name: a native Wayland client
+    if ((err = key_chord(chord))) { paste_target_pid = 0; snprintf(reply, sizeof reply, "-%s: %s", err, chord); goto out; }
+    known = aimed->pid > 0 && !aimed->xwl;         // a reader we can name: a native Wayland client
     for (int i = 0; i < 400 && !(known ? target_served : clip_serves > serves_before); i++) {
       wl_display_flush(S.dpy);
       struct pollfd pf = { wl_display_get_fd(S.dpy), POLLIN, 0 };
       if (poll(&pf, 1, 5) > 0) wl_display_dispatch(S.dpy); else wl_display_dispatch_pending(S.dpy);
     }
-    bool delivered = known ? target_served : clip_serves > serves_before;
+    delivered = known ? target_served : clip_serves > serves_before;
     paste_target_pid = 0;
     trace("waited    delivered=%d serves=%d (was %d)", delivered, clip_serves, serves_before);
     if (!delivered) {
@@ -1063,16 +1172,27 @@ static const char *handle(int argc, char **argv, size_t *lens, char **extra, siz
       if (restore && prev.addr[0]) win_focus(&prev);
       snprintf(reply, sizeof reply, "-not pasted: %s '%.40s' (pid %d) never asked for the clipboard after %s%s",
                aimed->cls, aimed->title, aimed->pid, chord, press_enter ? "; Enter was not sent" : "");
-      return reply;
+      goto out;
     }
     if (press_enter) trace("enter");
-    if (press_enter && (err = key_chord("enter"))) { snprintf(reply, sizeof reply, "-%s", err); return reply; }
+    if (press_enter && (err = key_chord("enter"))) { snprintf(reply, sizeof reply, "-%s", err); goto out; }
     if (restore && prev.addr[0]) win_focus(&prev);      // --restore: hand focus back
     snprintf(reply, sizeof reply, "+pasted %zu bytes into %s (%s)%s%s", lens[1],
              cls[0] ? cls : "the focused window", chord,
              known ? "" : aimed->xwl ? " [unverified: an X11 window, whose clipboard Hyprland reads on its behalf]"
                                      : " [unverified: no window identity to check the reader against]",
              (restore && prev.addr[0]) ? ", focus restored" : "");
+  out:
+    if (keep) {
+      // A verified read has already been written out in full (src_send writes the whole
+      // payload before it returns), so the old contents can go straight back. An unverified
+      // one may be read late (Hyprland reads for an X11 window on its own schedule), so it
+      // gets a short grace period first, during which the clipboard is still served.
+      if (delivered && !known) serve_events_ms(300);
+      clipboard_put_back(&saved);
+      clipset_free(&saved);
+      if (reply[0] == '+') strncat(reply, ", clipboard restored", sizeof reply - strlen(reply) - 1);
+    }
     return reply;
   }
   snprintf(reply, sizeof reply, "-unknown verb '%s'", v); return reply;
@@ -1195,7 +1315,8 @@ static void usage(FILE *to) {
   "  agentdotool copy [--type MIME] TEXT|- put TEXT (or stdin) on the clipboard, any bytes\n"
   "  agentdotool get [--type MIME]         print the clipboard\n"
   "  agentdotool types                     mime types on the clipboard\n"
-  "  agentdotool paste [--chord C] [--enter] [--expect WIN] [--to WIN] [--restore] TEXT|-\n"
+  "  agentdotool paste [--chord C] [--enter] [--expect WIN] [--to WIN] [--restore]\n"
+  "                    [--keep-clipboard] TEXT|-\n"
   "                               clipboard + chord in one round trip; --chord auto (the\n"
   "                               default) picks Ctrl+Shift+V for terminals, Ctrl+V elsewhere.\n"
   "                               --to raises WIN first and --restore puts focus back after.\n"
@@ -1203,7 +1324,9 @@ static void usage(FILE *to) {
   "                               paste is aimed at matches WIN. `pasted` means the target\n"
   "                               process read the text; `not pasted` means it never asked,\n"
   "                               and Enter is withheld. X11 windows under Xwayland cannot\n"
-  "                               be checked and say [unverified]\n"
+  "                               be checked and say [unverified]. --keep-clipboard puts\n"
+  "                               back what was on the clipboard (every type) once the\n"
+  "                               target has read the text\n"
   "  agentdotool focus [WIN]               focused window as class TAB title TAB pid TAB address,\n"
   "                               or raise a match\n"
   "  agentdotool win [WIN]                 list windows: address, geometry, pid, class, title\n"
@@ -1257,19 +1380,21 @@ int main(int argc, char **argv) {
   #define STR(x) ((struct arg){ (x), strlen(x) })
 
   if (!strcmp(verb, "paste")) {
-    const char *chord = "auto", *expect = "", *ent = "no", *to = "", *restore = "no", *text = NULL;
+    const char *chord = "auto", *expect = "", *ent = "no", *to = "", *restore = "no", *keep = "no", *text = NULL;
     for (int i = 2; i < argc; i++) {
       if (!strcmp(argv[i], "--chord") && i + 1 < argc) chord = argv[++i];
       else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect = argv[++i];
       else if (!strcmp(argv[i], "--to") && i + 1 < argc) to = argv[++i];
       else if (!strcmp(argv[i], "--enter")) ent = "enter";
       else if (!strcmp(argv[i], "--restore")) restore = "restore";
+      else if (!strcmp(argv[i], "--keep-clipboard")) keep = "keep";
       else if (!strcmp(argv[i], "--force")) force = true;
       else if (!text) text = argv[i];
     }
     if (!text) { fprintf(stderr, "agentdotool: paste needs text (or - for stdin)\n"); return 1; }
     wire[wn++] = STR("paste"); wire[wn++] = PAYLOAD(text); wire[wn++] = STR(chord);
     wire[wn++] = STR(ent); wire[wn++] = STR(expect); wire[wn++] = STR(to); wire[wn++] = STR(restore);
+    wire[wn++] = STR(keep);
   } else if (!strcmp(verb, "copy")) {
     const char *mime = "", *text = NULL;
     for (int i = 2; i < argc; i++) {

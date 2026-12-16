@@ -39,10 +39,14 @@ agentdotool: $(GEN) src/agentdotool.c src/x11.c src/agentdotool.h
 build/probe: test/probe.c | build
 	$(CC) $(CFLAGS) -o $@ $< $(shell pkg-config --cflags --libs x11 xfixes)
 
-check: agentdotool build/probe
+build/owner: test/owner.c | build
+	$(CC) $(CFLAGS) -o $@ $< $(shell pkg-config --cflags --libs x11)
+
+check: agentdotool build/probe build/owner
 	test/x11.sh
 	test/x11-repaste.sh
 	test/x11-chord.sh
+	test/x11-keep.sh
 
 install: agentdotool
 	install -Dm755 agentdotool $(DESTDIR)$(PREFIX)/bin/agentdotool

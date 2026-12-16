@@ -179,8 +179,8 @@ static bool pump(int ms, bool (*done)(void)) {
 static void sync_pump(void) { XSync(D, False); pump(0, NULL); }
 
 // ---------- clipboard: owning it ----------
-static char *clip; static size_t clip_len;
-static Atom clip_types[8]; static int n_clip_types;
+static struct clipset clip;           // what we offer, one entry per target
+static Atom clip_atoms[CLIP_MAX];     // clip.mime[i], interned
 static bool owner;
 static uint32_t clip_set_at;          // when we last took the clipboard
 static int serves;                    // SelectionRequests answered with data, ever
@@ -201,7 +201,7 @@ static void note_reader(XID w) {
 }
 
 // An INCR transfer in progress: the requestor deletes the property, we write the next chunk.
-struct incr { Window w; Atom prop, type; size_t off; bool active; } xfers[8];
+struct incr { Window w; Atom prop, type; int k; size_t off; bool active; } xfers[8];
 static size_t chunk_max(void) {
   long m = XExtendedMaxRequestSize(D); if (!m) m = XMaxRequestSize(D);
   return (size_t)m * 4 - 1024;
@@ -216,21 +216,27 @@ static Time server_time(void) {
   }
 }
 
-static void clip_set(const char *data, size_t len, const char *mime) {
-  free(clip); clip = malloc(len ? len : 1); memcpy(clip, data, len); clip_len = len;
-  n_clip_types = 0;
-  if (mime) clip_types[n_clip_types++] = XInternAtom(D, mime, False);
-  else {
-    const char *text[] = {"UTF8_STRING", "STRING", "TEXT", "text/plain;charset=utf-8", "text/plain"};
-    for (size_t i = 0; i < sizeof text / sizeof *text; i++) clip_types[n_clip_types++] = XInternAtom(D, text[i], False);
-  }
+// Take the clipboard with these contents. The set is moved in: *c is left empty.
+static void clip_own(struct clipset *c) {
+  clipset_free(&clip); clip = *c; c->n = 0;
+  for (int i = 0; i < clip.n; i++) clip_atoms[i] = XInternAtom(D, clip.mime[i], False);
   for (size_t i = 0; i < sizeof xfers / sizeof *xfers; i++) xfers[i].active = false;
   n_readers = 0; readers_full = false;
   XSetSelectionOwner(D, A_CLIP, OWN, server_time());
   owner = XGetSelectionOwner(D, A_CLIP) == OWN;   // a round trip: the server has it
   clip_set_at = now_ms();
   XFlush(D);
-  trace("x11 set   len=%zu owner=%d", len, owner);
+  trace("x11 set   %d types, %zu bytes, owner=%d", clip.n, clip.n ? clip.len[0] : 0, owner);
+}
+static void clip_set(const char *data, size_t len, const char *mime) {
+  struct clipset c = {0};
+  clipset_text(&c, data, len, mime);
+  clip_own(&c);
+}
+static void clip_clear(void) {
+  if (owner) XSetSelectionOwner(D, A_CLIP, None, server_time());
+  owner = false; clipset_free(&clip);
+  XFlush(D);
 }
 
 static void answer(XSelectionRequestEvent *r) {
@@ -239,23 +245,24 @@ static void answer(XSelectionRequestEvent *r) {
   Atom prop = r->property ? r->property : r->target;     // obsolete clients pass None
   if (owner && r->selection == A_CLIP) {
     if (r->target == A_TARGETS) {
-      Atom list[9]; int n = 0; list[n++] = A_TARGETS;
-      for (int i = 0; i < n_clip_types; i++) list[n++] = clip_types[i];
+      Atom list[CLIP_MAX + 1]; int n = 0; list[n++] = A_TARGETS;
+      for (int i = 0; i < clip.n; i++) list[n++] = clip_atoms[i];
       XChangeProperty(D, r->requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)list, n);
       ev.property = prop;
     } else {
-      bool ok = false;
-      for (int i = 0; i < n_clip_types; i++) if (clip_types[i] == r->target) ok = true;
-      if (ok && clip_len > chunk_max()) {               // too big for one request: INCR
+      int k = -1;
+      for (int i = 0; i < clip.n; i++) if (clip_atoms[i] == r->target) k = i;
+      bool ok = k >= 0;
+      if (ok && clip.len[k] > chunk_max()) {            // too big for one request: INCR
         for (size_t i = 0; i < sizeof xfers / sizeof *xfers; i++) if (!xfers[i].active) {
-          xfers[i] = (struct incr){ r->requestor, prop, r->target, 0, true };
+          xfers[i] = (struct incr){ r->requestor, prop, r->target, k, 0, true };
           XSelectInput(D, r->requestor, PropertyChangeMask | StructureNotifyMask);
-          long sz = (long)clip_len;
+          long sz = (long)clip.len[k];
           XChangeProperty(D, r->requestor, prop, A_INCR, 32, PropModeReplace, (unsigned char *)&sz, 1);
           ev.property = prop; break;
         }
       } else if (ok) {
-        XChangeProperty(D, r->requestor, prop, r->target, 8, PropModeReplace, (unsigned char *)clip, (int)clip_len);
+        XChangeProperty(D, r->requestor, prop, r->target, 8, PropModeReplace, (unsigned char *)clip.data[k], (int)clip.len[k]);
         ev.property = prop;
       }
       if (ev.property != None) {
@@ -275,8 +282,10 @@ static void incr_step(XPropertyEvent *p) {
   for (size_t i = 0; i < sizeof xfers / sizeof *xfers; i++) {
     struct incr *x = &xfers[i];
     if (!x->active || x->w != p->window || x->prop != p->atom) continue;
-    size_t n = clip_len - x->off < chunk_max() ? clip_len - x->off : chunk_max();
-    XChangeProperty(D, x->w, x->prop, x->type, 8, PropModeReplace, (unsigned char *)clip + x->off, (int)n);
+    if (x->k >= clip.n) { x->active = false; continue; }   // the contents changed under it
+    size_t total = clip.len[x->k];
+    size_t n = total - x->off < chunk_max() ? total - x->off : chunk_max();
+    XChangeProperty(D, x->w, x->prop, x->type, 8, PropModeReplace, (unsigned char *)clip.data[x->k] + x->off, (int)n);
     x->off += n;
     if (!n) x->active = false;                          // the zero-length chunk ends it
     XFlush(D);
@@ -304,15 +313,17 @@ static void handle_event(XEvent *e) {
   }
 }
 
-static char *convert(Atom target, size_t *len, Atom *type_out) {   // caller frees
-  got_notify = false;
+static int convert_format;             // the last convert's property format: 8, 16 or 32
+static char *convert(Atom target, size_t *len, Atom *type_out, int timeout_ms) {   // caller frees
+  got_notify = false; convert_format = 0;
   XDeleteProperty(D, OWN, A_PROP);
   XConvertSelection(D, A_CLIP, target, A_PROP, OWN, CurrentTime);
   XFlush(D);
-  if (!pump(2000, notify_done) || notify_prop == None) return NULL;
+  if (!pump(timeout_ms, notify_done) || notify_prop == None) return NULL;
   Atom t; int f; unsigned long n, after; unsigned char *p = NULL;
   if (XGetWindowProperty(D, OWN, A_PROP, 0, 0x7fffffff, True, AnyPropertyType, &t, &f, &n, &after, &p) != Success) return NULL;
   if (type_out) *type_out = t;
+  convert_format = f;
   size_t unit = f == 32 ? sizeof(long) : (size_t)f / 8;
   if (t != A_INCR) {
     char *out = malloc(n * unit + 1); if (p) memcpy(out, p, n * unit); out[n * unit] = 0;
@@ -322,16 +333,49 @@ static char *convert(Atom target, size_t *len, Atom *type_out) {   // caller fre
   size_t cap = 65536, l = 0; char *out = malloc(cap);
   for (;;) {
     prop_new = false;
-    if (!pump(2000, prop_done)) break;
+    if (!pump(timeout_ms, prop_done)) break;
     p = NULL;
     if (XGetWindowProperty(D, OWN, A_PROP, 0, 0x7fffffff, True, AnyPropertyType, &t, &f, &n, &after, &p) != Success) break;
     size_t sz = n * (f == 32 ? sizeof(long) : (size_t)f / 8);
     if (type_out) *type_out = t;
+    convert_format = f;
     if (!sz) { if (p) XFree(p); break; }
     while (l + sz + 1 > cap) { cap *= 2; out = realloc(out, cap); }
     memcpy(out + l, p, sz); l += sz; XFree(p);
   }
   out[l] = 0; *len = l; return out;
+}
+
+// --keep-clipboard: everything on the clipboard now, every target, so a paste can put it back.
+static void clip_save(struct clipset *out) {
+  out->n = 0;
+  if (owner) {
+    for (int i = 0; i < clip.n; i++) clipset_add(out, clip.mime[i], clip.data[i], clip.len[i]);
+    return;
+  }
+  if (XGetSelectionOwner(D, A_CLIP) == None) return;
+  uint32_t deadline = now_ms() + 2000;               // one budget for all targets, not 2 s each
+  size_t len = 0; Atom t = None;
+  char *list = convert(A_TARGETS, &len, &t, 2000);
+  for (size_t i = 0; list && t == XA_ATOM && i < len / sizeof(long); i++) {
+    int left = (int)(deadline - now_ms());
+    if (left <= 0) break;
+    char *name = XGetAtomName(D, (Atom)((long *)list)[i]);
+    if (!name) continue;
+    size_t dl = 0;
+    char *d = clip_meta_target(name) ? NULL : convert((Atom)((long *)list)[i], &dl, NULL, left);
+    if (d && convert_format == 8) clipset_add(out, name, d, dl);   // text, images, uri-lists: bytes
+    free(d); XFree(name);
+  }
+  free(list);
+  trace("x11 saved %d targets", out->n);
+}
+static bool no_transfers(void) {
+  for (size_t i = 0; i < sizeof xfers / sizeof *xfers; i++) if (xfers[i].active) return false;
+  return true;
+}
+static void clip_put_back(struct clipset *saved) {
+  if (saved->n) clip_own(saved); else clip_clear();
 }
 
 // ---------- input ----------
@@ -484,22 +528,24 @@ static const char *handle_x(int argc, char **argv, size_t *lens, char **extra, s
     snprintf(reply, sizeof reply, "+%zu bytes on the clipboard", lens[1]); return reply;
   }
   if (!strcmp(v, "get")) {
-    if (owner && clip) {                                  // answering from memory avoids asking ourselves
-      *extra = malloc(clip_len + 1); memcpy(*extra, clip, clip_len); *extra_len = clip_len; return "=";
+    const char *want = argc > 1 && *argv[1] ? argv[1] : NULL;
+    if (owner) {                                          // answering from memory avoids asking ourselves
+      int k = clipset_pick(&clip, want);
+      if (k < 0) return "-the clipboard is empty or owned by nobody";
+      *extra = malloc(clip.len[k] + 1); memcpy(*extra, clip.data[k], clip.len[k] + 1); *extra_len = clip.len[k]; return "=";
     }
     size_t len = 0;
-    char *t = convert(XInternAtom(D, argc > 1 && *argv[1] ? argv[1] : "UTF8_STRING", False), &len, NULL);
-    if (!t && !(argc > 1 && *argv[1])) t = convert(XA_STRING, &len, NULL);
+    char *t = convert(XInternAtom(D, want ? want : "UTF8_STRING", False), &len, NULL, 2000);
+    if (!t && !want) t = convert(XA_STRING, &len, NULL, 2000);
     if (!t) return "-the clipboard is empty or owned by nobody";
     *extra = t; *extra_len = len; return "=";
   }
   if (!strcmp(v, "types")) {
     static char buf[2048]; size_t off = 1; buf[0] = '+';
-    if (owner) for (int i = 0; i < n_clip_types; i++) {
-      char *nm = XGetAtomName(D, clip_types[i]);
-      off += (size_t)snprintf(buf + off, sizeof buf - off, "%s%s", i ? "\n" : "", nm); XFree(nm);
-    } else {
-      size_t len = 0; Atom t = None; char *d = convert(A_TARGETS, &len, &t);
+    if (owner) for (int i = 0; i < clip.n; i++)
+      off += (size_t)snprintf(buf + off, sizeof buf - off, "%s%s", i ? "\n" : "", clip.mime[i]);
+    else {
+      size_t len = 0; Atom t = None; char *d = convert(A_TARGETS, &len, &t, 2000);
       for (size_t i = 0; d && t == XA_ATOM && i < len / sizeof(long) && off < sizeof buf - 128; i++) {
         char *nm = XGetAtomName(D, (Atom)((long *)d)[i]);
         if (nm) { off += (size_t)snprintf(buf + off, sizeof buf - off, "%s%s", off > 1 ? "\n" : "", nm); XFree(nm); }
@@ -546,6 +592,7 @@ static const char *handle_x(int argc, char **argv, size_t *lens, char **extra, s
     const char *expect = argc > 4 && *argv[4] ? argv[4] : NULL;
     const char *to = argc > 5 && *argv[5] ? argv[5] : NULL;
     bool restore = argc > 6 && !strcmp(argv[6], "restore");
+    bool keep = argc > 7 && !strcmp(argv[7], "keep");
     // Same order as on Wayland: resolve, guard, clipboard, raise, keys. A refusal changes nothing.
     struct xwin target = {0}, cur = {0};
     bool have_target = false, have_focus = focused(&cur);
@@ -572,10 +619,15 @@ static const char *handle_x(int argc, char **argv, size_t *lens, char **extra, s
     // lands while agentdotool sees no read and says "not pasted". Re-taking the clipboard makes the
     // client notice a change and fetch on the paste, which is the read we verify.
     // test/x11-repaste.sh reproduces it with test/cacher.c.
-    bool same = owner && clip && clip_len == lens[1] && !memcmp(clip, argv[1], clip_len) && n_clip_types > 1;
+    // --keep-clipboard saves what is there now and puts it back once the target has read
+    // the text (or the paste failed). Every path from here on ends at `out`.
+    struct clipset saved = {0};
+    if (keep) clip_save(&saved);
+    bool same = owner && clip.n > 1 && clip.len[0] == lens[1] && !memcmp(clip.data[0], argv[1], lens[1]);
     if (!same || has_read(paste_client)) clip_set(argv[1], lens[1], NULL);
-    if (!owner) { paste_client = 0; return "-could not take the clipboard"; }
-    if (have_target && !focus_win(&target)) { paste_client = 0; FAIL("could not focus %s", target.cls); }
+    bool delivered = false;
+    if (!owner) { paste_client = 0; snprintf(reply, sizeof reply, "-could not take the clipboard"); goto out; }
+    if (have_target && !focus_win(&target)) { paste_client = 0; snprintf(reply, sizeof reply, "-could not focus %s", target.cls); goto out; }
     // Remote-desktop clients with delayed rendering (Citrix Workspace is one) forward
     // "the clipboard changed" and the keystroke on separate channels, so a chord sent too
     // soon reaches the remote app first and it pastes its CACHED previous value. Nothing
@@ -589,19 +641,31 @@ static const char *handle_x(int argc, char **argv, size_t *lens, char **extra, s
     int waited = (int)(now_ms() - clip_set_at);
     if (settle > waited) pump(settle - waited, NULL);
     trace("x11 chord %s after %d ms settle", ch, settle > waited ? settle : waited);
-    if ((err = chord(ch))) { paste_client = 0; FAIL("%s: %s", err, ch); }
-    bool delivered = pump(2000, paste_client ? served_target : served_any);
+    if ((err = chord(ch))) { paste_client = 0; snprintf(reply, sizeof reply, "-%s: %s", err, ch); goto out; }
+    delivered = pump(2000, paste_client ? served_target : served_any);
     paste_client = 0;
     if (!delivered) {
       if (restore && have_target && have_focus) focus_win(&cur);
-      FAIL("not pasted: %s '%.40s' never read the clipboard after %s%s", aimed ? aimed->cls : "the focused window",
-           aimed ? aimed->title : "", ch, press_enter ? "; Enter was not sent" : "");
+      snprintf(reply, sizeof reply, "-not pasted: %s '%.40s' never read the clipboard after %s%s", aimed ? aimed->cls : "the focused window",
+               aimed ? aimed->title : "", ch, press_enter ? "; Enter was not sent" : "");
+      goto out;
     }
-    if (press_enter && (err = chord("enter"))) FAIL("%s", err);
+    if (press_enter && (err = chord("enter"))) { snprintf(reply, sizeof reply, "-%s", err); goto out; }
     if (restore && have_target && have_focus) focus_win(&cur);
     snprintf(reply, sizeof reply, "+pasted %zu bytes into %s (%s)%s%s", lens[1], aimed ? aimed->cls : "the focused window",
              ch, aimed ? "" : " [unverified: no window to check the reader against]",
              restore && have_target && have_focus ? ", focus restored" : "");
+  out:
+    if (keep) {
+      // The target's read is complete once answered (or its INCR transfer is under way:
+      // that one is served from the entry it started on). Without a known target the read
+      // was anybody's, so the text stays up a little longer.
+      if (delivered && !aimed) pump(300, NULL);
+      pump(2000, no_transfers);                         // a big payload still going out in INCR chunks
+      clip_put_back(&saved);
+      clipset_free(&saved);
+      if (reply[0] == '+') strncat(reply, ", clipboard restored", sizeof reply - strlen(reply) - 1);
+    }
     return reply;
   }
   FAIL("unknown verb '%s'", v);
